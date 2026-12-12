@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: ai-builder
+    runtime: node
+    plan: free
+    branch: main
+    buildCommand: npm ci --include=dev && npm run build -w server && npm run build -w client
+    startCommand: npm run start -w server
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: ENCRYPTION_KEY
+        generateValue: true
+      - key: AI_BUILDER_LLM_API_KEY
+        sync: false
+      - key: AI_BUILDER_LLM_BASE_URL
+        value: https://api.openai.com/v1
+      - key: AI_BUILDER_LLM_MODEL
+        value: gpt-4.1-mini
+      - key: DASHBOARD_ORIGINS
+        sync: false
