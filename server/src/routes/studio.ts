@@ -6,13 +6,13 @@
 // usual EventSource GET restriction does not apply.
 
 import { Router } from 'express';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { getDb } from '../db/index.js';
 import { generateProject, newProjectId, safePath, type StudioEvent } from '../services/studio/generator.js';
 import { buildZip } from '../services/studio/zip.js';
-import { pushFilesToGitHub, GitHubError, repoSlug, listGitHubRepositories, listGitHubBranches, listGitHubFiles, getGitHubFile, saveGitHubFile } from '../services/studio/github.js';
+import { pushFilesToGitHub, GitHubError, repoSlug, listGitHubRepositories, listGitHubBranches, listGitHubFiles, getGitHubFile, saveGitHubFile, githubOAuthConfigured, githubOAuthAuthorizeUrl } from '../services/studio/github.js';
 import {
   resolveLlmConfig,
   getLlmSettingsView,
@@ -51,6 +51,9 @@ function now(): string {
   return new Date().toISOString();
 }
 
+type AuthenticatedRequest = Request & { user?: { userId: number; email: string } };
+function userId(req: Request): number { const id = (req as AuthenticatedRequest).user?.userId; if (!id) throw new Error('Authenticated user missing'); return id; }
+
 function projectJson(row: ProjectRow, extra: Record<string, unknown> = {}) {
   return {
     id: row.id,
@@ -71,8 +74,8 @@ function projectJson(row: ProjectRow, extra: Record<string, unknown> = {}) {
   };
 }
 
-function getProjectRow(id: string): ProjectRow | undefined {
-  return getDb().prepare('SELECT * FROM studio_projects WHERE id = ?').get(id) as ProjectRow | undefined;
+function getProjectRow(id: string, ownerId?: number): ProjectRow | undefined {
+  return (ownerId == null ? getDb().prepare('SELECT * FROM studio_projects WHERE id = ?').get(id) : getDb().prepare('SELECT * FROM studio_projects WHERE id = ? AND owner_user_id = ?').get(id, ownerId)) as ProjectRow | undefined;
 }
 
 function listFiles(id: string): FileRow[] {
@@ -100,8 +103,8 @@ const llmSettingsSchema = z.object({
   apiKey: z.string().max(600).nullable().optional(),
 }).strict();
 
-studioRouter.get('/settings', (_req: Request, res: Response) => {
-  res.json({ llm: getLlmSettingsView(), github: getGitHubSettingsView() });
+studioRouter.get('/settings', (req: Request, res: Response) => {
+  const owner = userId(req); res.json({ llm: getLlmSettingsView(owner), github: getGitHubSettingsView(owner) });
 });
 
 studioRouter.put('/settings', (req: Request, res: Response) => {
@@ -112,13 +115,13 @@ studioRouter.put('/settings', (req: Request, res: Response) => {
   }
   if (parsed.data.baseUrl) {
     try {
-      new URL(parsed.data.baseUrl);
+      const parsedUrl = new URL(parsed.data.baseUrl); if (!['http:', 'https:'].includes(parsedUrl.protocol)) throw new Error('scheme');
     } catch {
       badRequest(res, 'Base URL must be a valid http(s) URL');
       return;
     }
   }
-  res.json({ llm: saveLlmSettings(parsed.data), github: getGitHubSettingsView() });
+  const owner = userId(req); res.json({ llm: saveLlmSettings(parsed.data, owner), github: getGitHubSettingsView(owner) });
 });
 
 const githubTokenSchema = z.object({ token: z.string().min(8).max(400) }).strict();
@@ -130,23 +133,23 @@ studioRouter.post('/settings/github', async (req: Request, res: Response) => {
     return;
   }
   try {
-    res.json(await saveGitHubToken(parsed.data.token));
+    res.json(await saveGitHubToken(parsed.data.token, userId(req)));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     res.status(400).json({ error: { message: `GitHub rejected the token: ${message}`, type: 'github_auth_error' } });
   }
 });
 
-studioRouter.delete('/settings/github', (_req: Request, res: Response) => {
-  clearGitHubToken();
-  res.json(getGitHubSettingsView());
+studioRouter.delete('/settings/github', (req: Request, res: Response) => {
+  clearGitHubToken(userId(req));
+  res.json(getGitHubSettingsView(userId(req)));
 });
 
 // Connected GitHub workspace. Tokens remain server-side; file writes use the
 // remote blob SHA as a compare-and-swap value to prevent stale overwrites.
-async function githubCall<T>(res: Response, action: (token: string) => Promise<T>): Promise<void> {
+async function githubCall<T>(req: Request, res: Response, action: (token: string) => Promise<T>): Promise<void> {
   try {
-    const token = getGitHubToken();
+    const token = getGitHubToken(userId(req));
     if (!token) { res.status(401).json({ error: { message: 'Connect a GitHub token in Settings first.', type: 'github_not_connected' } }); return; }
     res.json(await action(token));
   } catch (error) {
@@ -156,36 +159,45 @@ async function githubCall<T>(res: Response, action: (token: string) => Promise<T
   }
 }
 
-studioRouter.get('/github/repos', (_req, res) => { void githubCall(res, token => listGitHubRepositories(token)); });
-studioRouter.get('/github/repos/:owner/:repo/branches', (req, res) => { void githubCall(res, token => listGitHubBranches(token, req.params.owner, req.params.repo)); });
+studioRouter.get('/github/repos', (req, res) => { void githubCall(req, res, token => listGitHubRepositories(token)); });
+studioRouter.get('/github/repos/:owner/:repo/branches', (req, res) => { void githubCall(req, res, token => listGitHubBranches(token, req.params.owner, req.params.repo)); });
 studioRouter.get('/github/repos/:owner/:repo/tree', (req, res) => {
   const branch = typeof req.query.branch === 'string' ? req.query.branch : '';
   if (!branch || branch.length > 250) { badRequest(res, 'A valid branch is required'); return; }
-  void githubCall(res, token => listGitHubFiles(token, req.params.owner, req.params.repo, branch).then(files => ({ files, branch })));
+  void githubCall(req, res, token => listGitHubFiles(token, req.params.owner, req.params.repo, branch).then(files => ({ files, branch })));
 });
 studioRouter.get('/github/repos/:owner/:repo/file', (req, res) => {
   const path = typeof req.query.path === 'string' ? req.query.path : '';
   const branch = typeof req.query.branch === 'string' ? req.query.branch : '';
   if (!path || path.includes('..') || path.startsWith('/') || !branch) { badRequest(res, 'A safe file path and branch are required'); return; }
-  void githubCall(res, token => getGitHubFile(token, req.params.owner, req.params.repo, path, branch));
+  void githubCall(req, res, token => getGitHubFile(token, req.params.owner, req.params.repo, path, branch));
 });
 const githubFileSchema = z.object({ path: z.string().min(1).max(500), branch: z.string().min(1).max(250), content: z.string().max(2_000_000), sha: z.string().min(20).max(100), message: z.string().trim().min(1).max(200) }).strict();
 studioRouter.put('/github/repos/:owner/:repo/file', (req, res) => {
   const parsed = githubFileSchema.safeParse(req.body);
   if (!parsed.success || parsed.data.path.includes('..') || parsed.data.path.startsWith('/')) { badRequest(res, 'Invalid file update. Check path, content, SHA, and commit message.'); return; }
-  void githubCall(res, token => saveGitHubFile(token, req.params.owner, req.params.repo, parsed.data.path, parsed.data.branch, parsed.data.content, parsed.data.sha, parsed.data.message));
+  void githubCall(req, res, token => saveGitHubFile(token, req.params.owner, req.params.repo, parsed.data.path, parsed.data.branch, parsed.data.content, parsed.data.sha, parsed.data.message));
+});
+
+studioRouter.get('/github/oauth/start', (req, res) => {
+  if (!githubOAuthConfigured()) { res.status(503).json({ error: { message: 'GitHub OAuth is not configured on the server.', type: 'github_oauth_not_configured' } }); return; }
+  const state = randomBytes(32).toString('hex'); const stateHash = createHash('sha256').update(state).digest('hex');
+  const returnPath = typeof req.query.returnTo === 'string' && req.query.returnTo.startsWith('/') ? req.query.returnTo : '/';
+  getDb().prepare('INSERT INTO github_oauth_states (state_hash, user_id, return_path, expires_at_ms) VALUES (?, ?, ?, ?)').run(stateHash, userId(req), returnPath, Date.now() + 10 * 60 * 1000);
+  const origin = `${req.protocol}://${req.get('host')}`; res.json({ authorizeUrl: githubOAuthAuthorizeUrl(state, `${origin}/api/auth/github/callback`) });
 });
 
 // ---------------------------------------------------------------------------
 // Projects
 // ---------------------------------------------------------------------------
 
-studioRouter.get('/projects', (_req: Request, res: Response) => {
+studioRouter.get('/projects', (req: Request, res: Response) => {
   const rows = getDb().prepare(`
     SELECT p.*, (SELECT COUNT(*) FROM studio_files f WHERE f.project_id = p.id) AS file_count
     FROM studio_projects p
+    WHERE p.owner_user_id = ?
     ORDER BY p.updated_at DESC
-  `).all() as (ProjectRow & { file_count: number })[];
+  `).all(userId(req)) as (ProjectRow & { file_count: number })[];
   res.json({ projects: rows.map(row => projectJson(row, { fileCount: row.file_count })) });
 });
 
@@ -205,15 +217,15 @@ studioRouter.post('/projects', (req: Request, res: Response) => {
   const timestamp = now();
   const name = parsed.data.name || parsed.data.prompt.split(/\s+/).slice(0, 6).join(' ').slice(0, 60) || 'Untitled project';
   getDb().prepare(`
-    INSERT INTO studio_projects (id, name, prompt, model, status, created_at, updated_at, preview_key)
-    VALUES (?, ?, ?, ?, 'draft', ?, ?, ?)
-  `).run(id, name, parsed.data.prompt, parsed.data.model ?? null, timestamp, timestamp, randomBytes(16).toString('hex'));
-  const row = getProjectRow(id)!;
+    INSERT INTO studio_projects (id, owner_user_id, name, prompt, model, status, created_at, updated_at, preview_key)
+    VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?)
+  `).run(id, userId(req), name, parsed.data.prompt, parsed.data.model ?? null, timestamp, timestamp, randomBytes(16).toString('hex'));
+  const row = getProjectRow(id, userId(req))!;
   res.status(201).json({ project: projectJson(row, { files: [], messages: [] }) });
 });
 
 studioRouter.get('/projects/:id', (req: Request, res: Response) => {
-  const row = getProjectRow(req.params.id as string);
+  const row = getProjectRow(req.params.id as string, userId(req));
   if (!row) {
     res.status(404).json({ error: { message: 'Project not found', type: 'not_found' } });
     return;
@@ -228,6 +240,8 @@ studioRouter.get('/projects/:id', (req: Request, res: Response) => {
 
 studioRouter.delete('/projects/:id', (req: Request, res: Response) => {
   const id = req.params.id as string;
+  const owned = getProjectRow(id, userId(req));
+  if (!owned) { res.status(404).json({ error: { message: 'Project not found', type: 'not_found' } }); return; }
   const db = getDb();
   db.transaction(() => {
     db.prepare('DELETE FROM studio_files WHERE project_id = ?').run(id);
@@ -249,7 +263,7 @@ const generateSchema = z.object({
 
 studioRouter.post('/projects/:id/generate', async (req: Request, res: Response) => {
   const id = req.params.id as string;
-  const project = getProjectRow(id);
+  const project = getProjectRow(id, userId(req));
   if (!project) {
     res.status(404).json({ error: { message: 'Project not found', type: 'not_found' } });
     return;
@@ -262,7 +276,7 @@ studioRouter.post('/projects/:id/generate', async (req: Request, res: Response) 
 
   const mode = parsed.data.mode ?? 'create';
   const prompt = parsed.data.prompt?.trim() || project.prompt;
-  const config = resolveLlmConfig();
+  const config = resolveLlmConfig(userId(req));
   if (parsed.data.model) config.model = parsed.data.model;
   const existingFiles = mode === 'refine'
     ? listFiles(id).map(file => ({ path: file.path, content: file.content }))
@@ -352,7 +366,7 @@ studioRouter.post('/projects/:id/generate', async (req: Request, res: Response) 
     })();
 
     emit({ type: 'status', message: 'Saved to the project.' });
-    const updated = getProjectRow(id);
+    const updated = getProjectRow(id, userId(req));
     if (updated) {
       emit({ type: 'project', project: projectJson(updated, { files: listFiles(id), messages: listMessages(id) }) });
     }
@@ -375,7 +389,7 @@ studioRouter.post('/projects/:id/generate', async (req: Request, res: Response) 
 // ---------------------------------------------------------------------------
 
 studioRouter.get('/projects/:id/zip', (req: Request, res: Response) => {
-  const project = getProjectRow(req.params.id as string);
+  const project = getProjectRow(req.params.id as string, userId(req));
   if (!project) {
     res.status(404).json({ error: { message: 'Project not found', type: 'not_found' } });
     return;
@@ -400,7 +414,7 @@ const pushSchema = z.object({
 }).strict();
 
 studioRouter.post('/projects/:id/push', async (req: Request, res: Response) => {
-  const project = getProjectRow(req.params.id as string);
+  const project = getProjectRow(req.params.id as string, userId(req));
   if (!project) {
     res.status(404).json({ error: { message: 'Project not found', type: 'not_found' } });
     return;
@@ -410,7 +424,7 @@ studioRouter.post('/projects/:id/push', async (req: Request, res: Response) => {
     badRequest(res, 'Invalid push request');
     return;
   }
-  const token = getGitHubToken();
+  const token = getGitHubToken(userId(req));
   if (!token) {
     res.status(400).json({ error: { message: 'Connect a GitHub token first', type: 'github_not_connected' } });
     return;
@@ -427,7 +441,7 @@ studioRouter.post('/projects/:id/push', async (req: Request, res: Response) => {
       repoName: parsed.data.repoName || project.name,
       isPrivate: parsed.data.isPrivate ?? false,
       files: files.map(file => ({ path: file.path, content: file.content })),
-      message: parsed.data.message || `Update from FreeLLMAPI Studio (${new Date().toISOString().slice(0, 10)})`,
+      message: parsed.data.message || `Update from AI Builder (${new Date().toISOString().slice(0, 10)})`,
       description: project.summary ?? undefined,
     });
     getDb().prepare('UPDATE studio_projects SET github_repo = ?, github_url = ?, updated_at = ? WHERE id = ?')

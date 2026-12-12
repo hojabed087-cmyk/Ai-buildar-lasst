@@ -96,6 +96,7 @@ export const studioApi = {
   saveGitHub: (token: string) =>
     apiFetch<GitHubSettings>('/api/studio/settings/github', { method: 'POST', body: JSON.stringify({ token }) }),
   clearGitHub: () => apiFetch<GitHubSettings>('/api/studio/settings/github', { method: 'DELETE' }),
+  startGitHubOAuth: () => apiFetch<{ authorizeUrl: string }>('/api/studio/github/oauth/start'),
   push: (id: string, input: { repoName?: string; isPrivate?: boolean }) =>
     apiFetch<PushResult>(`/api/studio/projects/${id}/push`, { method: 'POST', body: JSON.stringify(input) }),
   listGitHubRepos: () => apiFetch<GitHubRepository[]>('/api/studio/github/repos'),

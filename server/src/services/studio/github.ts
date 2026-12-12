@@ -35,6 +35,20 @@ export function parseRepo(value: string): { owner: string; repo: string } {
 }
 export async function getGitHubUser(token: string): Promise<GitHubUser> { const user = await gh<{ login: string; avatar_url: string }>(token, '/user'); return { login: user.login, avatarUrl: user.avatar_url } }
 
+export function githubOAuthConfigured(): boolean {
+  return Boolean(process.env.GITHUB_OAUTH_CLIENT_ID && process.env.GITHUB_OAUTH_CLIENT_SECRET);
+}
+export function githubOAuthAuthorizeUrl(state: string, redirectUri: string): string {
+  const params = new URLSearchParams({ client_id: process.env.GITHUB_OAUTH_CLIENT_ID || '', redirect_uri: redirectUri, scope: 'repo read:user user:email', state });
+  return `https://github.com/login/oauth/authorize?${params.toString()}`;
+}
+export async function exchangeGitHubOAuthCode(code: string, redirectUri: string): Promise<GitHubUser & { token: string }> {
+  const response = await fetch('https://github.com/login/oauth/access_token', { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'AI-Builder-Studio' }, body: JSON.stringify({ client_id: process.env.GITHUB_OAUTH_CLIENT_ID, client_secret: process.env.GITHUB_OAUTH_CLIENT_SECRET, code, redirect_uri: redirectUri }) });
+  const body = await response.json() as { access_token?: string; error?: string; error_description?: string };
+  if (!response.ok || !body.access_token) throw new GitHubError(body.error_description || body.error || 'GitHub OAuth exchange failed', response.status || 502);
+  const user = await getGitHubUser(body.access_token); return { ...user, token: body.access_token };
+}
+
 export async function listGitHubRepositories(token: string): Promise<GitHubRepository[]> {
   const repos = await gh<Array<{ name: string; full_name: string; private: boolean; default_branch: string; html_url: string }>>(token, '/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member');
   return repos.map(repo => ({ name: repo.name, fullName: repo.full_name, private: repo.private, defaultBranch: repo.default_branch, htmlUrl: repo.html_url }));

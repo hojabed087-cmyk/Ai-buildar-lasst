@@ -69,6 +69,7 @@ const PLAYGROUND_ATTACHMENTS_FILENAME = '20261211_000001_playground_attachments.
 const STUDIO_FILENAME = '20261212_000001_studio.ts';
 const STUDIO_PREVIEW_KEY_FILENAME = '20261212_000002_studio_preview_key.ts';
 const STUDIO_MESSAGE_PLAN_FILENAME = '20261212_000003_studio_message_plan.ts';
+const STUDIO_USER_OWNERSHIP_FILENAME = '20261212_000004_studio_user_ownership.ts';
 
 interface SchemaRow {
   type: string;
@@ -185,6 +186,7 @@ describe('migration round trip', () => {
         STUDIO_FILENAME,
         STUDIO_PREVIEW_KEY_FILENAME,
         STUDIO_MESSAGE_PLAN_FILENAME,
+        STUDIO_USER_OWNERSHIP_FILENAME,
       ]);
     } finally {
       db.close();

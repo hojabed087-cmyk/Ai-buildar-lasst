@@ -60,6 +60,15 @@ export function SettingsDialog({ open, onOpenChange, settings, onChanged }: {
     }
   }
 
+  const connectWithGitHub = async () => {
+    try {
+      const { authorizeUrl } = await studioApi.startGitHubOAuth()
+      window.location.assign(authorizeUrl)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+    }
+  }
+
   const disconnectGitHub = async () => {
     try {
       const github = await studioApi.clearGitHub()
@@ -103,7 +112,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onChanged }: {
                 spellCheck={false}
               />
               <p className="text-xs text-muted-foreground">
-                AI Builder uses the FreeLLMAPI router in the background. Add free or paid provider keys on the <a href="/keys" className="underline underline-offset-4 hover:text-foreground">Keys</a> page, then enter the model id served by that pool.
+                    AI Builder uses the configured model provider. Add free or paid provider keys on the <a href="/keys" className="underline underline-offset-4 hover:text-foreground">Keys</a> page, then enter the model id served by that pool.
               </p>
             </div>
 
@@ -144,7 +153,10 @@ export function SettingsDialog({ open, onOpenChange, settings, onChanged }: {
                     Needs permission to create repositories and push commits. The token is encrypted before it is stored.
                   </p>
                 </div>
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <Button variant="outline" onClick={() => void connectWithGitHub()} disabled={connecting}>
+                    Continue with GitHub OAuth
+                  </Button>
                   <a
                     href="https://github.com/settings/tokens/new?scopes=repo&description=AI%20Builder"
                     target="_blank"

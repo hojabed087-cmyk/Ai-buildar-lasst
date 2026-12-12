@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { createHash } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import {
@@ -35,6 +36,8 @@ import { setupCodeMatches, clearSetupCode } from '../lib/setup-code.js';
 import { isLoopbackRequest } from '../lib/loopback.js';
 import { isLocalDockerSetupRequest } from '../lib/docker-local.js';
 import { generateResetCode, resetCodeMatches, clearResetCode } from '../lib/reset-code.js';
+import { exchangeGitHubOAuthCode } from '../services/studio/github.js';
+import { saveGitHubToken } from '../services/studio/settings.js';
 
 export const authRouter = Router();
 
@@ -230,6 +233,31 @@ authRouter.get('/status', (req: Request, res: Response) => {
     } : {}),
     ...(oidc ? { oidc } : {}),
   });
+});
+
+// GitHub OAuth callback. Only a SHA-256 state hash is persisted and each state
+// is consumed once, binding the resulting GitHub token to its initiating user.
+authRouter.get('/github/callback', async (req: Request, res: Response) => {
+  const state = typeof req.query.state === 'string' ? req.query.state : '';
+  const code = typeof req.query.code === 'string' ? req.query.code : '';
+  const stateHash = state ? createHash('sha256').update(state).digest('hex') : '';
+  const { getDb } = await import('../db/index.js');
+  const db = getDb();
+  const row = stateHash ? db.prepare('SELECT user_id, return_path, expires_at_ms FROM github_oauth_states WHERE state_hash = ?').get(stateHash) as { user_id: number; return_path: string; expires_at_ms: number } | undefined : undefined;
+  if (!row || row.expires_at_ms < Date.now() || !code) {
+    if (stateHash) db.prepare('DELETE FROM github_oauth_states WHERE state_hash = ?').run(stateHash);
+    res.redirect('/#github_oauth_error=invalid_or_expired_state'); return;
+  }
+  db.prepare('DELETE FROM github_oauth_states WHERE state_hash = ?').run(stateHash);
+  try {
+    const origin = requestOrigin(req);
+    const result = await exchangeGitHubOAuthCode(code, `${origin}/api/auth/github/callback`);
+    await saveGitHubToken(result.token, row.user_id);
+    res.redirect(`${row.return_path}#github_oauth=connected`);
+  } catch (error) {
+    console.warn(`[GitHub OAuth] callback failed: ${error instanceof Error ? error.message : error}`);
+    res.redirect(`${row.return_path}#github_oauth_error=provider_error`);
+  }
 });
 
 // ── OIDC dashboard sign-in (#2008) ────────────────────────────────────────
