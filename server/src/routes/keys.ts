@@ -672,7 +672,7 @@ function passesReauth(req: Request, res: Response, action: string): boolean {
   // #2008: OIDC sessions can step-up re-authenticate with the IdP (prompt=login,
   // max_age=60) for a 5-minute window instead of re-entering a local password.
   if (isSessionRecentlyReauthenticated(user)) return true;
-  if (!user.hasLocalPassword && user.authSource === 'oidc') {
+  if (!user.hasLocalPassword && (user.authSource === 'oidc' || user.authSource === 'firebase')) {
     res.status(403).json({
       error: {
         message: `SSO re-verification required to ${action}`,

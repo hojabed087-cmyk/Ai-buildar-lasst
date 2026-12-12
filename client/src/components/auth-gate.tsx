@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label'
 import { isEmail } from '@/lib/validate'
 import { useI18n } from '@/i18n'
 import { toast } from '@/lib/toast'
+import { completeGoogleRedirect, firebaseErrorMessage, firebaseIdToken, signInWithGoogle } from '@/lib/firebase'
 
 // Matches the server rule (routes/auth.ts zod schema).
 const PASSWORD_MIN = 8
@@ -53,7 +54,7 @@ export interface AuthStatus {
   authenticated: boolean
   email: string | null
   desktop?: boolean
-  authSource?: 'password' | 'oidc' | 'desktop'
+  authSource?: 'password' | 'oidc' | 'desktop' | 'firebase'
   hasLocalPassword?: boolean
   reauthenticatedUntilMs?: number | null
   oidc?: PublicOidcStatus
@@ -118,6 +119,7 @@ function AuthForm({
   const [codeRequired, setCodeRequired] = useState(false)
   const [error, setError] = useState(initialOidcError ?? '')
   const [busy, setBusy] = useState(false)
+  const [firebaseBusy, setFirebaseBusy] = useState(false)
   const [attempted, setAttempted] = useState(false)
   const [showForgot, setShowForgot] = useState(false)
 
@@ -184,6 +186,26 @@ function AuthForm({
     }
   }
 
+  async function continueWithGoogle() {
+    setFirebaseBusy(true)
+    setError('')
+    try {
+      await signInWithGoogle()
+      const idToken = await firebaseIdToken()
+      if (!idToken) throw new Error('Firebase did not return an identity token.')
+      const res = await apiFetch<{ token: string }>('/api/auth/firebase', {
+        method: 'POST',
+        body: JSON.stringify({ idToken }),
+      })
+      setToken(res.token)
+      onAuthed()
+    } catch (err) {
+      if ((err as Error).message !== 'Sign-in redirect started') setError(firebaseErrorMessage(err))
+    } finally {
+      setFirebaseBusy(false)
+    }
+  }
+
   if (showForgot && !isSetup) {
     return <ForgotPasswordForm onBack={() => setShowForgot(false)} onAuthed={onAuthed} />
   }
@@ -229,6 +251,16 @@ function AuthForm({
             )}
           </div>
         )}
+        <Button
+          type="button"
+          variant="outline"
+          className="w-full h-10 mb-4"
+          disabled={busy || firebaseBusy}
+          onClick={() => void continueWithGoogle()}
+        >
+          {firebaseBusy ? <Loader2 className="animate-spin" aria-hidden /> : <ShieldCheck className="size-4" aria-hidden />}
+          Continue with Google
+        </Button>
         {!hidePasswordForm && (
           <>
             <form onSubmit={submit} className="space-y-4" noValidate>
@@ -607,6 +639,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const desktopNeedsSession = !!desktopSession && !!data && (data.needsSetup || !data.authenticated)
   const repairing = useRef(false)
   const [repairFailed, setRepairFailed] = useState(false)
+  const [firebaseRedirectBusy, setFirebaseRedirectBusy] = useState(false)
   useEffect(() => {
     if (!desktopNeedsSession || !desktopSession || repairing.current || repairFailed) return
     repairing.current = true
@@ -633,7 +666,30 @@ export function AuthGate({ children }: { children: ReactNode }) {
     refetch()
   }
 
-  if (isPending || oidcExchanging) {
+  useEffect(() => {
+    let active = true
+    void completeGoogleRedirect().then(async user => {
+      if (!active || !user) return
+      setFirebaseRedirectBusy(true)
+      try {
+        const idToken = await firebaseIdToken()
+        if (!idToken) throw new Error('Firebase did not return an identity token.')
+        const res = await apiFetch<{ token: string }>('/api/auth/firebase', {
+          method: 'POST',
+          body: JSON.stringify({ idToken }),
+        })
+        setToken(res.token)
+        onAuthed()
+      } catch (err) {
+        console.error('[auth-gate] Firebase redirect exchange failed', err)
+      } finally {
+        if (active) setFirebaseRedirectBusy(false)
+      }
+    }).catch(err => console.error('[auth-gate] Firebase redirect failed', err))
+    return () => { active = false }
+  }, [])
+
+  if (isPending || oidcExchanging || firebaseRedirectBusy) {
     return (
       <Centered>
         <p className="flex items-center justify-center gap-2 text-sm text-muted-foreground">

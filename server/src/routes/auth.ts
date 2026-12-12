@@ -18,7 +18,9 @@ import {
   clearReauthFailures,
   hashSessionToken,
   sessionReauthenticatedUntilMs,
+  findOrCreateFirebaseUser,
 } from '../services/auth.js';
+import { verifyFirebaseIdToken } from '../services/firebase-auth.js';
 import {
   OIDC_TX_COOKIE_NAME,
   OidcFlowError,
@@ -338,6 +340,32 @@ authRouter.post('/desktop-session', (req: Request, res: Response) => {
     return;
   }
   res.json({ token: desktopSessionToken() });
+});
+
+const firebaseTokenSchema = z.object({ idToken: z.string().min(1, 'Firebase ID token is required') });
+
+// Firebase owns signup, password recovery and Google identity. The server only
+// verifies the ID token, provisions a local project owner, and issues its normal
+// short-lived dashboard session token for the existing protected API routes.
+authRouter.post('/firebase', async (req: Request, res: Response) => {
+  const parsed = firebaseTokenSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: { message: parsed.error.issues.map(e => e.message).join(', '), type: 'invalid_request' } });
+    return;
+  }
+  try {
+    const identity = await verifyFirebaseIdToken(parsed.data.idToken);
+    if (!identity.emailVerified) {
+      res.status(403).json({ error: { message: 'Please verify your email in Firebase before continuing.', type: 'email_not_verified' } });
+      return;
+    }
+    const user = findOrCreateFirebaseUser(identity.email);
+    const token = createSession(user.userId, 'firebase');
+    res.json({ token, email: user.email, firebaseUserId: identity.localId });
+  } catch (err) {
+    console.warn(`[Firebase] Sign-in exchange failed: ${err instanceof Error ? err.message : err}`);
+    res.status(401).json({ error: { message: 'Firebase sign-in could not be verified.', type: 'authentication_error' } });
+  }
 });
 
 // First-run account creation. Only allowed while there are zero users, so it

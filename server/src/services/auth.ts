@@ -9,7 +9,7 @@ import { hashPassword, verifyPassword } from '../lib/password.js';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 export const OIDC_REAUTH_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
 
-export type AuthSource = 'password' | 'oidc' | 'desktop';
+export type AuthSource = 'password' | 'oidc' | 'desktop' | 'firebase';
 
 export interface SessionUser {
   userId: number;
@@ -96,6 +96,25 @@ export function createPasswordlessUser(email: string): SessionUser {
   };
 }
 
+/** Find an existing Firebase-linked account, or provision one without a local password. */
+export function findOrCreateFirebaseUser(email: string): SessionUser {
+  const db = getDb();
+  const normalized = normalizeEmail(email);
+  const existing = db.prepare('SELECT id, email, has_local_password FROM users WHERE email = ?')
+    .get(normalized) as { id: number; email: string; has_local_password: number } | undefined;
+  if (existing) {
+    return {
+      userId: existing.id,
+      email: existing.email,
+      authSource: 'firebase',
+      hasLocalPassword: existing.has_local_password !== 0,
+      reauthenticatedAtMs: null,
+    };
+  }
+  const user = createPasswordlessUser(normalized);
+  return { ...user, authSource: 'firebase' };
+}
+
 /** Verify credentials. Returns the user on success, null on failure. */
 export function verifyCredentials(email: string, password: string): SessionUser | null {
   const db = getDb();
@@ -164,7 +183,7 @@ export function validateSession(token: string | undefined | null): SessionUser |
     db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha256(token));
     return null;
   }
-  const authSource: AuthSource = row.auth_source === 'oidc' || row.auth_source === 'desktop'
+  const authSource: AuthSource = row.auth_source === 'oidc' || row.auth_source === 'desktop' || row.auth_source === 'firebase'
     ? row.auth_source
     : 'password';
   return {
