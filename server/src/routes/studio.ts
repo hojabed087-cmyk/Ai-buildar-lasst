@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { getDb } from '../db/index.js';
 import { generateProject, newProjectId, safePath, type StudioEvent } from '../services/studio/generator.js';
 import { buildZip } from '../services/studio/zip.js';
-import { pushFilesToGitHub, GitHubError, repoSlug } from '../services/studio/github.js';
+import { pushFilesToGitHub, GitHubError, repoSlug, listGitHubRepositories, listGitHubBranches, listGitHubFiles, getGitHubFile, saveGitHubFile } from '../services/studio/github.js';
 import {
   resolveLlmConfig,
   getLlmSettingsView,
@@ -140,6 +140,40 @@ studioRouter.post('/settings/github', async (req: Request, res: Response) => {
 studioRouter.delete('/settings/github', (_req: Request, res: Response) => {
   clearGitHubToken();
   res.json(getGitHubSettingsView());
+});
+
+// Connected GitHub workspace. Tokens remain server-side; file writes use the
+// remote blob SHA as a compare-and-swap value to prevent stale overwrites.
+async function githubCall<T>(res: Response, action: (token: string) => Promise<T>): Promise<void> {
+  try {
+    const token = getGitHubToken();
+    if (!token) { res.status(401).json({ error: { message: 'Connect a GitHub token in Settings first.', type: 'github_not_connected' } }); return; }
+    res.json(await action(token));
+  } catch (error) {
+    const status = error instanceof GitHubError ? (error.status === 409 ? 409 : error.status === 401 || error.status === 403 ? error.status : error.status === 404 ? 404 : 400) : 502;
+    const message = error instanceof GitHubError && error.status === 409 ? 'Remote repository changed. Refresh the file and try again.' : error instanceof GitHubError ? error.message : 'GitHub is temporarily unavailable.';
+    res.status(status).json({ error: { message, type: status === 409 ? 'github_conflict' : 'github_error' } });
+  }
+}
+
+studioRouter.get('/github/repos', (_req, res) => { void githubCall(res, token => listGitHubRepositories(token)); });
+studioRouter.get('/github/repos/:owner/:repo/branches', (req, res) => { void githubCall(res, token => listGitHubBranches(token, req.params.owner, req.params.repo)); });
+studioRouter.get('/github/repos/:owner/:repo/tree', (req, res) => {
+  const branch = typeof req.query.branch === 'string' ? req.query.branch : '';
+  if (!branch || branch.length > 250) { badRequest(res, 'A valid branch is required'); return; }
+  void githubCall(res, token => listGitHubFiles(token, req.params.owner, req.params.repo, branch).then(files => ({ files, branch })));
+});
+studioRouter.get('/github/repos/:owner/:repo/file', (req, res) => {
+  const path = typeof req.query.path === 'string' ? req.query.path : '';
+  const branch = typeof req.query.branch === 'string' ? req.query.branch : '';
+  if (!path || path.includes('..') || path.startsWith('/') || !branch) { badRequest(res, 'A safe file path and branch are required'); return; }
+  void githubCall(res, token => getGitHubFile(token, req.params.owner, req.params.repo, path, branch));
+});
+const githubFileSchema = z.object({ path: z.string().min(1).max(500), branch: z.string().min(1).max(250), content: z.string().max(2_000_000), sha: z.string().min(20).max(100), message: z.string().trim().min(1).max(200) }).strict();
+studioRouter.put('/github/repos/:owner/:repo/file', (req, res) => {
+  const parsed = githubFileSchema.safeParse(req.body);
+  if (!parsed.success || parsed.data.path.includes('..') || parsed.data.path.startsWith('/')) { badRequest(res, 'Invalid file update. Check path, content, SHA, and commit message.'); return; }
+  void githubCall(res, token => saveGitHubFile(token, req.params.owner, req.params.repo, parsed.data.path, parsed.data.branch, parsed.data.content, parsed.data.sha, parsed.data.message));
 });
 
 // ---------------------------------------------------------------------------

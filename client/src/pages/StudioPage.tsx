@@ -13,10 +13,10 @@ import { FileList, CodePane } from '@/components/studio/CodeViewer'
 import { SettingsDialog } from '@/components/studio/SettingsDialog'
 import {
   downloadZip, previewUrl, slug, streamGeneration, studioApi,
-  type StudioEvent, type StudioFile, type StudioPlan, type StudioProject, type StudioSettings, type PushResult,
+  type StudioEvent, type StudioFile, type StudioPlan, type StudioProject, type StudioSettings, type PushResult, type GitHubRepository, type GitHubBranch, type GitHubRemoteFile,
 } from '@/components/studio/studio-api'
 
-type Tab = 'preview' | 'code' | 'export'
+type Tab = 'preview' | 'code' | 'export' | 'github'
 
 type TimelineItem =
   | { kind: 'user'; text: string }
@@ -129,6 +129,16 @@ export default function StudioPage() {
   const [isPrivate, setIsPrivate] = useState(false)
   const [pushing, setPushing] = useState(false)
   const [pushResult, setPushResult] = useState<PushResult | null>(null)
+  const [githubRepos, setGithubRepos] = useState<GitHubRepository[]>([])
+  const [githubRepo, setGithubRepo] = useState<GitHubRepository | null>(null)
+  const [githubBranches, setGithubBranches] = useState<GitHubBranch[]>([])
+  const [githubBranch, setGithubBranch] = useState('')
+  const [githubFiles, setGithubFiles] = useState<string[]>([])
+  const [githubFile, setGithubFile] = useState<GitHubRemoteFile | null>(null)
+  const [githubDraft, setGithubDraft] = useState('')
+  const [githubMessage, setGithubMessage] = useState('Update from AI Builder')
+  const [githubLoading, setGithubLoading] = useState(false)
+  const [githubSaving, setGithubSaving] = useState(false)
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -362,6 +372,36 @@ export default function StudioPage() {
     } finally {
       setPushing(false)
     }
+  }
+
+  async function loadGithubRepos() {
+    setGithubLoading(true)
+    try {
+      const repos = await studioApi.listGitHubRepos()
+      setGithubRepos(repos)
+      if (!githubRepo && repos[0]) await selectGithubRepo(repos[0])
+    } catch (error) { toast.error(error instanceof Error ? error.message : String(error)) } finally { setGithubLoading(false) }
+  }
+  async function selectGithubRepo(repo: GitHubRepository) {
+    setGithubRepo(repo); setGithubFile(null); setGithubFiles([]); setGithubLoading(true)
+    try {
+      const [owner, name] = repo.fullName.split('/')
+      const branches = await studioApi.listGitHubBranches(owner!, name!)
+      setGithubBranches(branches); const branch = branches.find(item => item.name === repo.defaultBranch) ?? branches[0]
+      if (branch) { setGithubBranch(branch.name); const tree = await studioApi.listGitHubFiles(owner!, name!, branch.name); setGithubFiles(tree.files) }
+    } catch (error) { toast.error(error instanceof Error ? error.message : String(error)) } finally { setGithubLoading(false) }
+  }
+  async function selectGithubBranch(branch: string) {
+    if (!githubRepo) return; setGithubBranch(branch); setGithubFile(null); setGithubLoading(true)
+    try { const [owner, name] = githubRepo.fullName.split('/'); const tree = await studioApi.listGitHubFiles(owner!, name!, branch); setGithubFiles(tree.files) } catch (error) { toast.error(error instanceof Error ? error.message : String(error)) } finally { setGithubLoading(false) }
+  }
+  async function openGithubFile(path: string) {
+    if (!githubRepo || !githubBranch) return; setGithubLoading(true)
+    try { const [owner, name] = githubRepo.fullName.split('/'); const file = await studioApi.getGitHubFile(owner!, name!, githubBranch, path); setGithubFile(file); setGithubDraft(file.content) } catch (error) { toast.error(error instanceof Error ? error.message : String(error)) } finally { setGithubLoading(false) }
+  }
+  async function saveGithubFile() {
+    if (!githubRepo || !githubFile) return; setGithubSaving(true)
+    try { const [owner, name] = githubRepo.fullName.split('/'); const result = await studioApi.saveGitHubFile(owner!, name!, { path: githubFile.path, branch: githubFile.branch, content: githubDraft, sha: githubFile.sha, message: githubMessage }); setGithubFile({ ...githubFile, content: githubDraft }); toast.success(`Committed ${result.commitSha.slice(0, 7)}`); const fresh = await studioApi.getGitHubFile(owner!, name!, githubFile.branch, githubFile.path); setGithubFile(fresh); setGithubDraft(fresh.content) } catch (error) { toast.error(error instanceof Error ? error.message : String(error)) } finally { setGithubSaving(false) }
   }
 
   return (
@@ -654,6 +694,7 @@ export default function StudioPage() {
                   options={[
                     { value: 'preview', label: 'Preview' },
                     { value: 'code', label: 'Code' },
+                    { value: 'github', label: 'GitHub' },
                     { value: 'export', label: 'Export' },
                   ]}
                   ariaLabel="Workspace view"
@@ -717,6 +758,30 @@ export default function StudioPage() {
                 <div className="flex min-h-0 flex-1">
                   <FileList files={files} selected={activeFile?.path ?? null} onSelect={setSelectedFile} className="w-52 shrink-0 border-r" />
                   <CodePane file={activeFile} />
+                </div>
+              )}
+
+              {tab === 'github' && (
+                <div className="flex min-h-0 flex-1 flex-col">
+                  {!settings?.github.connected ? (
+                    <div className="m-auto max-w-sm p-6 text-center text-sm text-muted-foreground"><GitBranch className="mx-auto mb-2 size-6" /><p>Connect GitHub in Settings to browse and edit repositories.</p><Button className="mt-3" variant="outline" onClick={() => setSettingsOpen(true)}>Connect GitHub</Button></div>
+                  ) : (
+                    <div className="flex min-h-0 flex-1 flex-col">
+                      <div className="flex flex-wrap items-center gap-2 border-b p-2">
+                        <select className="h-8 min-w-48 rounded-md border bg-background px-2 text-xs" value={githubRepo?.fullName ?? ''} onFocus={() => { if (!githubRepos.length) void loadGithubRepos() }} onChange={event => { const repo = githubRepos.find(item => item.fullName === event.target.value); if (repo) void selectGithubRepo(repo) }}>
+                          <option value="">{githubLoading ? 'Loading repositories…' : 'Select repository'}</option>{githubRepos.map(repo => <option key={repo.fullName} value={repo.fullName}>{repo.fullName}{repo.private ? ' (private)' : ''}</option>)}
+                        </select>
+                        <select className="h-8 min-w-32 rounded-md border bg-background px-2 text-xs" value={githubBranch} onChange={event => void selectGithubBranch(event.target.value)} disabled={!githubRepo}>
+                          {githubBranches.map(branch => <option key={branch.name} value={branch.name}>{branch.name}</option>)}
+                        </select>
+                        <Button size="sm" variant="outline" onClick={() => void loadGithubRepos()} disabled={githubLoading}><RefreshCw className={cn('size-3.5', githubLoading && 'animate-spin')} />Refresh</Button>
+                      </div>
+                      <div className="flex min-h-0 flex-1">
+                        <div className="w-56 shrink-0 overflow-y-auto border-r p-2">{githubFiles.map(path => <button key={path} type="button" onClick={() => void openGithubFile(path)} className={cn('block w-full truncate rounded px-2 py-1 text-left font-mono text-[11px] hover:bg-muted', githubFile?.path === path && 'bg-accent')}>{path}</button>)}</div>
+                        {githubFile ? <div className="flex min-w-0 flex-1 flex-col"><div className="flex flex-wrap items-center gap-2 border-b p-2"><span className="font-mono text-xs">{githubFile.path}</span><Input className="ml-auto h-8 max-w-xs text-xs" value={githubMessage} onChange={event => setGithubMessage(event.target.value)} placeholder="Commit message" /><Button size="sm" onClick={() => void saveGithubFile()} disabled={githubSaving || githubDraft === githubFile.content}>{githubSaving ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}Commit</Button></div><textarea value={githubDraft} onChange={event => setGithubDraft(event.target.value)} spellCheck={false} className="min-h-0 flex-1 resize-none bg-muted/20 p-4 font-mono text-xs leading-relaxed outline-none" /></div> : <div className="flex flex-1 items-center justify-center p-8 text-center text-sm text-muted-foreground">Select a repository and file to edit it directly. Commits use optimistic SHA checks.</div>}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

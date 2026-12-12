@@ -77,6 +77,10 @@ export interface PushResult {
   created: boolean
 }
 
+export interface GitHubRepository { name: string; fullName: string; private: boolean; defaultBranch: string; htmlUrl: string }
+export interface GitHubBranch { name: string; sha: string }
+export interface GitHubRemoteFile { path: string; content: string; sha: string; branch: string }
+
 export const studioApi = {
   listProjects: () => apiFetch<{ projects: StudioProject[] }>('/api/studio/projects'),
   getProject: (id: string) => apiFetch<{ project: StudioProject }>(`/api/studio/projects/${id}`),
@@ -94,6 +98,11 @@ export const studioApi = {
   clearGitHub: () => apiFetch<GitHubSettings>('/api/studio/settings/github', { method: 'DELETE' }),
   push: (id: string, input: { repoName?: string; isPrivate?: boolean }) =>
     apiFetch<PushResult>(`/api/studio/projects/${id}/push`, { method: 'POST', body: JSON.stringify(input) }),
+  listGitHubRepos: () => apiFetch<GitHubRepository[]>('/api/studio/github/repos'),
+  listGitHubBranches: (owner: string, repo: string) => apiFetch<GitHubBranch[]>(`/api/studio/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches`),
+  listGitHubFiles: (owner: string, repo: string, branch: string) => apiFetch<{ files: string[]; branch: string }>(`/api/studio/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tree?branch=${encodeURIComponent(branch)}`),
+  getGitHubFile: (owner: string, repo: string, branch: string, path: string) => apiFetch<GitHubRemoteFile>(`/api/studio/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/file?branch=${encodeURIComponent(branch)}&path=${encodeURIComponent(path)}`),
+  saveGitHubFile: (owner: string, repo: string, input: { path: string; branch: string; content: string; sha: string; message: string }) => apiFetch<{ commitSha: string; commitUrl: string }>(`/api/studio/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/file`, { method: 'PUT', body: JSON.stringify(input) }),
 }
 
 export function previewUrl(project: { id: string; previewKey: string | null }, path = 'index.html'): string {
