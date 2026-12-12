@@ -1,0 +1,135 @@
+name: Build AI Builder applications
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Create or update a GitHub draft release for this run
+        required: true
+        default: false
+        type: boolean
+      android_url:
+        description: URL loaded by the Android WebView wrapper
+        required: false
+        default: https://example.com
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-2022
+            args: --win --x64
+            artifact: ai-builder-windows-x64
+            files: |
+              desktop/dist-electron/*.exe
+              desktop/dist-electron/*.zip
+          - name: Windows ARM64
+            os: windows-2022
+            args: --win --arm64
+            artifact: ai-builder-windows-arm64
+            files: |
+              desktop/dist-electron/*.exe
+              desktop/dist-electron/*.zip
+          - name: Linux x64
+            os: ubuntu-24.04
+            args: --linux --x64 -c.linux.target=AppImage
+            artifact: ai-builder-linux-x64
+            files: |
+              desktop/dist-electron/*.AppImage
+          - name: Linux ARM64
+            os: ubuntu-24.04
+            args: --linux --arm64 -c.linux.target=AppImage
+            artifact: ai-builder-linux-arm64
+            files: |
+              desktop/dist-electron/*.AppImage
+          - name: macOS universal
+            os: macos-latest
+            args: --mac --universal
+            artifact: ai-builder-macos-universal
+            files: |
+              desktop/dist-electron/*.dmg
+              desktop/dist-electron/*.zip
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Install desktop dependencies
+        run: npm --prefix desktop ci
+      - name: Build client and desktop bundles
+        shell: bash
+        run: |
+          npm run build -w client
+          npm --prefix desktop run build:all
+          npm --prefix desktop run stage:client
+      - name: Build ${{ matrix.name }}
+        shell: bash
+        run: npx electron-builder ${{ matrix.args }} --publish never
+        working-directory: desktop
+      - name: Upload ${{ matrix.name }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.files }}
+          if-no-files-found: error
+      - name: Attach desktop files to release
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_release == true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=( ${{ matrix.files }} )
+          if [ "${#files[@]}" -eq 0 ]; then exit 1; fi
+          tag="${GITHUB_REF_NAME}"
+          if [[ "$tag" != v* ]]; then tag="v${GITHUB_RUN_NUMBER}"; fi
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --draft --title "AI Builder $tag" --generate-notes
+          gh release upload "$tag" "${files[@]}" --clobber
+
+  build-android:
+    name: Android APK
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set Android WebView URL
+        env:
+          ANDROID_URL: ${{ inputs.android_url || 'https://example.com' }}
+        run: sed -i "s#https://example.com#${ANDROID_URL}#" android/app/src/main/java/com/aibuilder/app/MainActivity.java
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Assemble debug APK
+        run: gradle --no-daemon --stacktrace :app:assembleDebug
+        working-directory: android
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-builder-android
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Attach Android APK to release
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if [[ "$tag" != v* ]]; then tag="v${GITHUB_RUN_NUMBER}"; fi
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --draft --title "AI Builder $tag" --generate-notes
+          gh release upload "$tag" android/app/build/outputs/apk/debug/app-debug.apk --clobber

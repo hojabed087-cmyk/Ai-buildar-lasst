@@ -1,0 +1,168 @@
+import { useEffect, useState } from 'react'
+import { GitBranch, Loader2, X } from 'lucide-react'
+import { Dialog, DialogClose, DialogPopup, DialogTitle, DialogDescription } from '@/components/ui/dialog'
+import { SegmentedControl } from '@/components/ui/segmented-control'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { toast } from '@/lib/toast'
+import { studioApi, type StudioSettings } from './studio-api'
+
+type Pane = 'model' | 'github'
+
+export function SettingsDialog({ open, onOpenChange, settings, onChanged }: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  settings: StudioSettings | null
+  onChanged: (settings: StudioSettings) => void
+}) {
+  const [pane, setPane] = useState<Pane>('model')
+  const [model, setModel] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [token, setToken] = useState('')
+  const [connecting, setConnecting] = useState(false)
+
+  useEffect(() => {
+    // The fields are seeded from the saved settings every time the dialog opens,
+    // which is exactly what an effect on `open` is for.
+    if (!open || !settings) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setModel(settings.llm.model)
+    setToken('')
+  }, [open, settings])
+
+  const saveModel = async () => {
+    setSaving(true)
+    try {
+      // Provider credentials stay in the main Keys page. Studio only chooses
+      // which configured model should write the project.
+      const next = await studioApi.saveLlm({ model })
+      onChanged(next)
+        toast.success('Model settings saved')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const connectGitHub = async () => {
+    setConnecting(true)
+    try {
+      const github = await studioApi.saveGitHub(token.trim())
+      onChanged({ llm: settings!.llm, github })
+      setToken('')
+      toast.success(`Connected to GitHub as ${github.login}`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+    } finally {
+      setConnecting(false)
+    }
+  }
+
+  const disconnectGitHub = async () => {
+    try {
+      const github = await studioApi.clearGitHub()
+      onChanged({ llm: settings!.llm, github })
+      toast.success('GitHub disconnected')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogPopup maxWidth="max-w-2xl">
+        <div className="mb-4 flex items-start justify-between gap-4">
+          <div>
+            <DialogTitle>AI Builder settings</DialogTitle>
+            <DialogDescription>Choose the model that writes code and the GitHub account that publishes it.</DialogDescription>
+          </div>
+          <DialogClose aria-label="Close" className="-mr-1 rounded-lg p-1 text-muted-foreground/70 transition-colors hover:text-foreground">
+            <X className="size-4" />
+          </DialogClose>
+        </div>
+
+        <SegmentedControl
+          value={pane}
+          onValueChange={setPane}
+          options={[{ value: 'model', label: 'AI model' }, { value: 'github', label: 'GitHub' }]}
+          ariaLabel="AI Builder settings sections"
+          className="mb-5"
+        />
+
+        {pane === 'model' ? (
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="studio-model">Code generation model</Label>
+              <Input
+                id="studio-model"
+                value={model}
+                onChange={event => setModel(event.target.value)}
+                placeholder="Choose a model from your provider pool"
+                spellCheck={false}
+              />
+              <p className="text-xs text-muted-foreground">
+                AI Builder uses the FreeLLMAPI router in the background. Add free or paid provider keys on the <a href="/keys" className="underline underline-offset-4 hover:text-foreground">Keys</a> page, then enter the model id served by that pool.
+              </p>
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <Button onClick={saveModel} disabled={saving}>
+                {saving && <Loader2 className="size-3.5 animate-spin" />}
+                Save AI model
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {settings?.github.connected ? (
+              <div className="flex items-center gap-3 rounded-xl border p-3">
+                {settings.github.avatarUrl
+                  ? <img src={settings.github.avatarUrl} alt="" className="size-9 rounded-full" />
+                  : <div className="flex size-9 items-center justify-center rounded-full bg-muted"><GitBranch className="size-4" /></div>}
+                <div className="min-w-0">
+                  <p className="text-sm font-medium">@{settings.github.login}</p>
+                  <p className="text-xs text-muted-foreground">New repositories will be created under this account.</p>
+                </div>
+                <Button variant="outline" size="sm" className="ml-auto" onClick={disconnectGitHub}>Disconnect</Button>
+              </div>
+            ) : (
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor="studio-github-token">Personal access token</Label>
+                  <Input
+                    id="studio-github-token"
+                    type="password"
+                    value={token}
+                    onChange={event => setToken(event.target.value)}
+                    placeholder="ghp_… or github_pat_…"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Needs permission to create repositories and push commits. The token is encrypted before it is stored.
+                  </p>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <a
+                    href="https://github.com/settings/tokens/new?scopes=repo&description=AI%20Builder"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                  >
+                    Create a token on GitHub →
+                  </a>
+                  <Button onClick={connectGitHub} disabled={connecting || token.trim().length < 8}>
+                    {connecting && <Loader2 className="size-3.5 animate-spin" />}
+                    Connect GitHub
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </DialogPopup>
+    </Dialog>
+  )
+}
