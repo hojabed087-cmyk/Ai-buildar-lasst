@@ -21,5 +21,9 @@ services:
         value: https://api.openai.com/v1
       - key: AI_BUILDER_LLM_MODEL
         value: gpt-4.1-mini
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: XAI_API_KEY
+        sync: false
       - key: DASHBOARD_ORIGINS
         sync: false

@@ -18,6 +18,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onChanged }: {
 }) {
   const [pane, setPane] = useState<Pane>('model')
   const [model, setModel] = useState('')
+  const [provider, setProvider] = useState<'openai' | 'gemini' | 'grok' | 'custom'>('openai')
   const [saving, setSaving] = useState(false)
   const [token, setToken] = useState('')
   const [connecting, setConnecting] = useState(false)
@@ -28,6 +29,8 @@ export function SettingsDialog({ open, onOpenChange, settings, onChanged }: {
     if (!open || !settings) return
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setModel(settings.llm.model)
+    const base = settings.llm.baseUrl
+    setProvider(base.includes('generativelanguage.googleapis.com') ? 'gemini' : base.includes('api.x.ai') ? 'grok' : base === 'https://api.openai.com/v1' ? 'openai' : 'custom')
     setToken('')
   }, [open, settings])
 
@@ -36,7 +39,8 @@ export function SettingsDialog({ open, onOpenChange, settings, onChanged }: {
     try {
       // Provider credentials stay in the main Keys page. Studio only chooses
       // which configured model should write the project.
-      const next = await studioApi.saveLlm({ model })
+      const baseUrl = provider === 'gemini' ? 'https://generativelanguage.googleapis.com/v1beta/openai' : provider === 'grok' ? 'https://api.x.ai/v1' : provider === 'openai' ? 'https://api.openai.com/v1' : settings?.llm.baseUrl
+      const next = await studioApi.saveLlm({ model, ...(baseUrl ? { baseUrl } : {}) })
       onChanged(next)
         toast.success('Model settings saved')
     } catch (error) {
@@ -102,6 +106,16 @@ export function SettingsDialog({ open, onOpenChange, settings, onChanged }: {
 
         {pane === 'model' ? (
           <div className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="studio-provider">Code generation provider</Label>
+              <select id="studio-provider" value={provider} onChange={event => { const value = event.target.value as typeof provider; setProvider(value); if (value === 'gemini' && !model.startsWith('gemini-')) setModel('gemini-2.5-flash'); if (value === 'grok' && !model.startsWith('grok-')) setModel('grok-4-1-fast-reasoning'); if (value === 'openai' && !model.startsWith('gpt-')) setModel('gpt-4.1-mini') }} className="h-9 w-full rounded-md border bg-background px-2 text-sm">
+                <option value="gemini">Google Gemini</option>
+                <option value="grok">xAI Grok</option>
+                <option value="openai">OpenAI-compatible / OpenAI</option>
+                <option value="custom">Custom endpoint</option>
+              </select>
+              <p className="text-xs text-muted-foreground">Gemini uses <code>GEMINI_API_KEY</code>; Grok uses <code>XAI_API_KEY</code>. The keys stay server-side.</p>
+            </div>
             <div className="space-y-1.5">
               <Label htmlFor="studio-model">Code generation model</Label>
               <Input

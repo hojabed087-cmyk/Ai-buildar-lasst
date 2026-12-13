@@ -34,12 +34,16 @@ function decryptOrNull(value?: EncryptedValue): string | null { if (!value) retu
 export interface LlmSettingsView { baseUrl: string; model: string; hasApiKey: boolean; apiKeyPreview: string | null; source: 'custom' | 'env' | 'default' }
 export function resolveLlmConfig(userId?: number): StudioLlmConfig & { source: LlmSettingsView['source'] } {
   const stored = userId ? readUserJson<StoredLlm>(LLM_SETTING, userId) : readJson<StoredLlm>(LLM_SETTING); const storedKey = decryptOrNull(stored.apiKey);
-  const envKey = process.env.AI_BUILDER_LLM_API_KEY || process.env.STUDIO_LLM_API_KEY; const envBase = process.env.AI_BUILDER_LLM_BASE_URL || process.env.STUDIO_LLM_BASE_URL;
-  const baseUrl = stored.baseUrl || envBase || 'https://api.openai.com/v1'; const apiKey = storedKey || envKey || ''; const model = stored.model || process.env.AI_BUILDER_LLM_MODEL || process.env.STUDIO_LLM_MODEL || 'gpt-4.1-mini';
+  const envBase = process.env.AI_BUILDER_LLM_BASE_URL || process.env.STUDIO_LLM_BASE_URL;
+  const baseUrl = stored.baseUrl || envBase || 'https://api.openai.com/v1';
+  const providerKey = baseUrl.includes('generativelanguage.googleapis.com') ? process.env.GEMINI_API_KEY : baseUrl.includes('api.x.ai') ? process.env.XAI_API_KEY : undefined;
+  const envKey = process.env.AI_BUILDER_LLM_API_KEY || process.env.STUDIO_LLM_API_KEY || providerKey;
+  const apiKey = storedKey || envKey || '';
+  const model = stored.model || process.env.AI_BUILDER_LLM_MODEL || process.env.STUDIO_LLM_MODEL || (providerKey === process.env.GEMINI_API_KEY ? 'gemini-2.5-flash' : providerKey === process.env.XAI_API_KEY ? 'grok-4-1-fast-reasoning' : 'gpt-4.1-mini');
   const source: LlmSettingsView['source'] = stored.baseUrl || storedKey ? 'custom' : envBase || envKey ? 'env' : 'default'; return { baseUrl, apiKey, model, source };
 }
 export function getLlmSettingsView(userId?: number): LlmSettingsView {
-  const config = resolveLlmConfig(userId); const stored = userId ? readUserJson<StoredLlm>(LLM_SETTING, userId) : readJson<StoredLlm>(LLM_SETTING); const key = decryptOrNull(stored.apiKey) || process.env.AI_BUILDER_LLM_API_KEY || process.env.STUDIO_LLM_API_KEY || '';
+  const config = resolveLlmConfig(userId); const stored = userId ? readUserJson<StoredLlm>(LLM_SETTING, userId) : readJson<StoredLlm>(LLM_SETTING); const key = decryptOrNull(stored.apiKey) || process.env.AI_BUILDER_LLM_API_KEY || process.env.STUDIO_LLM_API_KEY || (config.baseUrl.includes('generativelanguage.googleapis.com') ? process.env.GEMINI_API_KEY : config.baseUrl.includes('api.x.ai') ? process.env.XAI_API_KEY : '') || '';
   return { baseUrl: config.baseUrl, model: config.model, hasApiKey: Boolean(key), apiKeyPreview: key ? `${key.slice(0, 4)}…${key.slice(-4)}` : null, source: config.source };
 }
 export function saveLlmSettings(input: { baseUrl?: string; model?: string; apiKey?: string | null }, userId: number): LlmSettingsView {
