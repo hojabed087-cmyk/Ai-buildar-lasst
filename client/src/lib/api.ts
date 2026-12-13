@@ -11,7 +11,7 @@ export function getToken(): string | null {
     if (current) return current;
     const legacy = localStorage.getItem(LEGACY_TOKEN_KEY);
     if (legacy) {
-      localStorage.setItem(TOKEN_KEY, legacy);
+      try { localStorage.setItem(TOKEN_KEY, legacy); } catch { /* read-only storage */ }
       return legacy;
     }
     return null;
@@ -20,7 +20,8 @@ export function getToken(): string | null {
 export function setToken(token: string): void {
   try {
     localStorage.setItem(TOKEN_KEY, token);
-    localStorage.removeItem(LEGACY_TOKEN_KEY);
+    // Keep the legacy key while older desktop bundles are still in use.
+    localStorage.setItem(LEGACY_TOKEN_KEY, token);
   } catch { /* ignore */ }
 }
 export function clearToken(): void {
@@ -67,6 +68,9 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
     if (res.status === 401 && body.error?.type === 'authentication_error') {
       clearToken();
       window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
+      // Older desktop shells listen for the inherited event name. Keep this
+      // bridge until all installed shells have migrated to AI Builder.
+      window.dispatchEvent(new CustomEvent('freellmapi:unauthorized'));
     }
     // Surface the HTTP status and the machine-readable error type on the thrown
     // Error so callers can branch on them (e.g. the setup form reveals a code

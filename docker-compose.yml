@@ -1,6 +1,6 @@
 services:
   freellmapi:
-    image: ghcr.io/tashfeenahmed/freellmapi:latest
+    image: ${AI_BUILDER_IMAGE:-ghcr.io/hojabed087-cmyk/ai-builder:latest}
     build:
       context: .
       dockerfile: Dockerfile
