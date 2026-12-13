@@ -213,7 +213,7 @@ function AuthForm({
   return (
     <Centered>
       <div className="mb-6 flex items-center gap-2">
-        <span className="inline-block size-2 rounded-full bg-foreground" />
+        <img src="/ai-builder-logo.png" alt="" className="size-7 rounded-lg object-contain" />
         <span className="font-semibold tracking-tight text-sm">AI Builder</span>
       </div>
       <div className="rounded-3xl border bg-card p-6">
@@ -399,7 +399,7 @@ function ForgotPasswordForm({ onBack, onAuthed }: { onBack: () => void; onAuthed
   return (
     <Centered>
       <div className="mb-6 flex items-center gap-2">
-        <span className="inline-block size-2 rounded-full bg-foreground" />
+        <img src="/ai-builder-logo.png" alt="" className="size-7 rounded-lg object-contain" />
         <span className="font-semibold tracking-tight text-sm">AI Builder</span>
       </div>
       <div className="rounded-3xl border bg-card p-6">

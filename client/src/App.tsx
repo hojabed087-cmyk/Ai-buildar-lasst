@@ -146,7 +146,7 @@ function NavItem({ to, children }: { to: string; children: React.ReactNode }) {
 function Brand() {
   return (
     <Link to="/" className="flex items-center gap-2 transition-opacity hover:opacity-70">
-      <span className="inline-block size-2 rounded-full bg-foreground" />
+      <img src="/ai-builder-logo.png" alt="" className="size-6 rounded-md object-contain" />
       <span className="font-semibold tracking-tight text-sm">AI Builder</span>
     </Link>
   )

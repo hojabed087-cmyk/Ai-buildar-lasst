@@ -7,6 +7,9 @@ import {
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
+  setPersistence,
+  browserLocalPersistence,
+  indexedDBLocalPersistence,
   onAuthStateChanged,
   signOut,
   type User,
@@ -26,6 +29,12 @@ export const firebaseAuth = getAuth(app)
 export const googleProvider = new GoogleAuthProvider()
 googleProvider.setCustomParameters({ prompt: 'select_account' })
 
+// Keep the Firebase user across browser restarts and Android WebView reloads.
+// IndexedDB is preferred where available; local persistence is the fallback for
+// WebViews that disable IndexedDB. Awaiting this promise prevents auth races.
+const firebasePersistenceReady = setPersistence(firebaseAuth, indexedDBLocalPersistence)
+  .catch(() => setPersistence(firebaseAuth, browserLocalPersistence))
+
 export function firebaseErrorMessage(error: unknown): string {
   const code = typeof error === 'object' && error && 'code' in error ? String(error.code) : ''
   switch (code) {
@@ -40,6 +49,7 @@ export function firebaseErrorMessage(error: unknown): string {
 }
 
 export async function signInWithGoogle(): Promise<User> {
+  await firebasePersistenceReady
   // Popup works well on desktop. Android WebView and restrictive browsers use redirect.
   const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
   if (isMobile) {
@@ -50,6 +60,7 @@ export async function signInWithGoogle(): Promise<User> {
 }
 
 export async function completeGoogleRedirect(): Promise<User | null> {
+  await firebasePersistenceReady
   return (await getRedirectResult(firebaseAuth))?.user ?? null
 }
 
@@ -62,6 +73,7 @@ export async function createFirebaseAccount(email: string, password: string): Pr
 }
 
 export async function firebaseIdToken(): Promise<string | null> {
+  await firebasePersistenceReady
   return firebaseAuth.currentUser ? firebaseAuth.currentUser.getIdToken() : null
 }
 

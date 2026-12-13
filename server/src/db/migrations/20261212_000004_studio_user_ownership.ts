@@ -5,12 +5,16 @@ import type { Db } from '../types.js';
 export function up(db: Db): void {
   const firstUser = db.prepare('SELECT id FROM users ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined;
   const ownerId = firstUser?.id ?? null;
-  if (!ownerId) {
+  const hasOwnerColumn = (db.prepare('PRAGMA table_info(studio_projects)').all() as Array<{ name: string }>)
+    .some(column => column.name === 'owner_user_id');
+  if (!hasOwnerColumn) {
     // Fresh installs cannot have Studio rows yet; the column is added with a
     // temporary default and every new route writes the authenticated owner.
-    db.exec('ALTER TABLE studio_projects ADD COLUMN owner_user_id INTEGER');
-  } else {
-    db.exec(`ALTER TABLE studio_projects ADD COLUMN owner_user_id INTEGER REFERENCES users(id)`);
+    db.exec(ownerId
+      ? 'ALTER TABLE studio_projects ADD COLUMN owner_user_id INTEGER REFERENCES users(id)'
+      : 'ALTER TABLE studio_projects ADD COLUMN owner_user_id INTEGER');
+  }
+  if (ownerId) {
     db.prepare('UPDATE studio_projects SET owner_user_id = ? WHERE owner_user_id IS NULL').run(ownerId);
   }
   db.exec(`
