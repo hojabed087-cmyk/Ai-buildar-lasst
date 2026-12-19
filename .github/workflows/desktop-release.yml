@@ -113,7 +113,7 @@ jobs:
           ANDROID_URL: ${{ inputs.android_url || 'https://example.com' }}
         run: sed -i "s#https://example.com#${ANDROID_URL}#" android/app/src/main/java/com/aibuilder/app/MainActivity.java
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
       - name: Assemble debug APK
         run: gradle --no-daemon --stacktrace :app:assembleDebug
         working-directory: android
